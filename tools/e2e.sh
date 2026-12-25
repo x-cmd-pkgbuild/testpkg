@@ -95,21 +95,28 @@ run_rpm() {
             fi
             echo "  ok: $got"
         }
-        dnf install -y -q createrepo_c gnupg2 curl ca-certificates git python3 >/dev/null
+        dnf install -y -q createrepo_c gnupg2 rpm-sign curl ca-certificates git python3 >/dev/null
 
-        git clone -q --depth=1 https://github.com/x-cmd/rpm /srv/rpm
-        cd /srv/rpm
-        mkdir -p Packages
-        cp /artifacts/xcmd-test_0.1.0-1.x86_64.rpm Packages/
-        cp /artifacts/xcmd-test_0.1.0-1.aarch64.rpm Packages/
-        ./tools/make-index.sh .
-
+        # 一次性测试钥匙（容器里现生成，容器一扔就没了）
         export GNUPGHOME=/tmp/gpg
         mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
         gpg --batch --yes --passphrase "" --quick-generate-key \
             "xcmd-test <test@x-cmd.com>" rsa2048 sign never >/dev/null 2>&1
         FPR=$(gpg --batch --list-secret-keys --with-colons | awk -F: "/^fpr:/ {print \$10; exit}")
         gpg --batch --armor --export "$FPR" > /tmp/pub.asc
+
+        git clone -q --depth=1 https://github.com/x-cmd/rpm /srv/rpm
+        cd /srv/rpm
+        mkdir -p Packages
+        cp /artifacts/xcmd-test-0.1.0-1.x86_64.rpm Packages/
+        cp /artifacts/xcmd-test-0.1.0-1.aarch64.rpm Packages/
+        # 包本身也要签 —— dnf 的 gpgcheck=1 验的是**包**的签名，
+        # 只签 repomd 的话，dnf 会拒装（"The package is not signed"）。
+        rpm --define "_signature gpg" --define "_gpg_name xcmd-test" \
+            --define "__gpg /usr/bin/gpg" --define "_gpg_path /tmp/gpg" \
+            --addsign Packages/*.rpm
+        ./tools/make-index.sh .
+
         export X_CMD_SIGN_KEY="$(gpg --batch --armor --export-secret-keys "$FPR")"
         ./tools/sign.sh detach repodata/repomd.xml.asc repodata/repomd.xml
 
@@ -151,10 +158,10 @@ run_apk() {
 
         git clone -q --depth=1 https://github.com/x-cmd/apk /srv/apk
         cd /srv/apk
-        mkdir -p pkgs/x86_64 pkgs/aarch64
-        # 索引里的 URL 是 <arch>/<name>-<version>.apk ⇒ 服务端的文件名要对上
-        cp /artifacts/xcmd-test-0.1.0-r0-x86_64.apk  pkgs/x86_64/xcmd-test-0.1.0-r0.apk
-        cp /artifacts/xcmd-test-0.1.0-r0-aarch64.apk pkgs/aarch64/xcmd-test-0.1.0-r0.apk
+        mkdir -p x86_64 aarch64
+        # 索引里的 URL 是 <arch>/<name>-<version>.apk ⇒ 服务端的路径要对上
+        cp /artifacts/xcmd-test-0.1.0-r0-x86_64.apk  x86_64/xcmd-test-0.1.0-r0.apk
+        cp /artifacts/xcmd-test-0.1.0-r0-aarch64.apk aarch64/xcmd-test-0.1.0-r0.apk
 
         # 一次性测试钥匙（RSA PEM）⇒ 索引签名 + 公钥进 keyring
         openssl genrsa -out /tmp/key.rsa 2048 2>/dev/null
@@ -162,7 +169,7 @@ run_apk() {
         for arch in x86_64 aarch64; do
             apk mkndx --allow-untrusted \
                 --pkgname-spec "http://127.0.0.1:8000/$arch/\${name}-\${version}.apk" \
-                -o /srv/apk/$arch/APKINDEX.tar.gz pkgs/$arch/*.apk
+                -o /srv/apk/$arch/APKINDEX.tar.gz $arch/*.apk
             apk adbsign --allow-untrusted --sign-key /tmp/key.rsa /srv/apk/$arch/APKINDEX.tar.gz
         done
 
@@ -181,7 +188,8 @@ run_apk() {
 
 # ---- pacman ----
 run_pacman() {
-    docker run --rm --platform linux/amd64 \
+    # pacman 的下载沙箱（seccomp）在容器默认 profile 下起不来 ⇒ 放开
+    docker run --rm --platform linux/amd64 --security-opt seccomp=unconfined \
         -v "$ART:/artifacts:ro" quay.io/archlinux/archlinux:latest bash -e -c '
         set -e
         # 断言：输出必须逐字对上
@@ -193,14 +201,21 @@ run_pacman() {
             fi
             echo "  ok: $got"
         }
+        # 容器里 pacman 的 seccomp 下载沙箱起不来（EINVAL）⇒ 关掉它，
+        # 还得有 alpm 用户（默认的 DownloadUser）
+        useradd -r alpm 2>/dev/null || true
+        printf "\nDisableSandboxSyscalls\n" >> /etc/pacman.conf
         pacman -Sy --noconfirm --needed --disable-download-timeout curl git gnupg python3 >/dev/null
 
         git clone -q --depth=1 https://github.com/x-cmd/pacman /srv/pacman
         cd /srv/pacman
-        cp /artifacts/xcmd-test_0.1.0-1-x86_64.pkg.tar.zst .
-        rm -f x-cmd.db x-cmd.db.tar.gz x-cmd.files x-cmd.files.tar.gz
-        repo-add x-cmd.db.tar.gz *.pkg.tar.zst >/dev/null
-        cp x-cmd.db.tar.gz x-cmd.db
+        cp /artifacts/xcmd-test-0.1.0-1-x86_64.pkg.tar.zst .
+        # db 的文件名跟着 pacman.conf 里的 repo 名走：[xcmd-test] ⇒ xcmd-test.db
+        rm -f xcmd-test.db xcmd-test.db.tar.gz xcmd-test.files xcmd-test.files.tar.gz
+        repo-add xcmd-test.db.tar.gz *.pkg.tar.zst >/dev/null
+        # repo-add 留下的 xcmd-test.db 是符号链接 ⇒ 客户端要的是真文件
+        rm -f xcmd-test.db
+        cp xcmd-test.db.tar.gz xcmd-test.db
 
         export GNUPGHOME=/tmp/gpg
         mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
@@ -208,21 +223,28 @@ run_pacman() {
             "xcmd-test <test@x-cmd.com>" rsa2048 sign never >/dev/null 2>&1
         FPR=$(gpg --batch --list-secret-keys --with-colons | awk -F: "/^fpr:/ {print \$10; exit}")
         gpg --batch --armor --export "$FPR" > /tmp/pub.asc
-        gpg --batch --yes -u "$FPR" --armor --detach-sign -o x-cmd.db.sig x-cmd.db
+        gpg --batch --yes -u "$FPR" --armor --detach-sign -o xcmd-test.db.sig xcmd-test.db
 
         (cd /srv/pacman && python3 -m http.server 8000 >/tmp/http.log 2>&1 &)
         sleep 2
 
         # 客户端：SigLevel Required（db 没签名就不许装）
+        useradd -r alpm 2>/dev/null || true
         pacman-key --init
         pacman-key --populate archlinux
         pacman-key --add /tmp/pub.asc
         pacman-key --lsign-key "$FPR"
+        # 包本身也要签 —— SigLevel=Required 会去取 <包名>.sig
+        # （pacman-key 没有 --sign，用 gpg 直接出分离签名）
+        gpg --batch --yes -u "$FPR" --detach-sign \
+            -o xcmd-test-0.1.0-1-x86_64.pkg.tar.zst.sig xcmd-test-0.1.0-1-x86_64.pkg.tar.zst
         cat > /etc/pacman.conf <<CONF
 [options]
 Architecture = x86_64
 SigLevel = Required DatabaseRequired
 LocalFileSigLevel = Never
+# 容器里 pacman 的 seccomp 沙箱起不来（EINVAL）⇒ 关掉它
+DisableSandboxSyscalls
 [xcmd-test]
 Server = http://127.0.0.1:8000/
 CONF
@@ -249,8 +271,8 @@ run_conda() {
             echo "  ok: $got"
         }
         export DEBIAN_FRONTEND=noninteractive
-        apt-get update -qq
-        apt-get install -y -qq curl ca-certificates git python3 python3-pip >/dev/null
+        apt-get update -qq -o Acquire::Retries=5
+        apt-get install -y -qq -o Acquire::Retries=5 curl ca-certificates git python3 python3-pip >/dev/null
         pip3 install -q --break-system-packages zstandard >/dev/null 2>&1
 
         # 客户端：pixi（conda / mamba / micromamba 与它同一套频道协议）
@@ -261,8 +283,9 @@ run_conda() {
         install -m 0755 pixi /usr/local/bin/pixi
 
         # 生产那套频道索引工具
-        git clone -q --depth=1 https://github.com/x-cmd/conda-pkg /srv/conda-pkg
-        mkdir -p /srv/conda/linux-64
+        # 这个仓的默认分支是 gh-pages（站点）⇒ 要显式取 main（工具在那边）
+        git clone -q --depth=1 -b main https://github.com/x-cmd/conda-pkg /srv/conda-pkg
+        mkdir -p /srv/conda/linux-64 /srv/conda/noarch
         cp /artifacts/linux-64-xcmd-test-0.1.0-0.conda \
            /srv/conda/linux-64/xcmd-test-0.1.0-0.conda
         python3 /srv/conda-pkg/tools/gen_repodata.py --channel /srv/conda
