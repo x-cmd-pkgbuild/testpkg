@@ -1,0 +1,29 @@
+#!/bin/sh
+# xcmd-test —— 流水线自测用的假命令行工具。
+#
+# 它只有一件事：把话说死，让 e2e 能断言输出。
+#
+# 真实包（spinip / zhhz / …）的行为会变，测试就不能当回归基准；
+# 这个包的行为**故意不变** —— 装上跑起来就该是这个输出，
+# 变了就是流水线坏了，不是包坏了。
+set -eu
+
+VERSION="0.1.0"
+
+case "${1:-}" in
+    --version|-V)
+        echo "xcmd-test $VERSION"
+        ;;
+    --lang)
+        # 给「输出里有非 ASCII 字节」留个口子：
+        # 打包/索引/签名过程中最容易把 UTF-8 弄坏的就是这一类内容
+        printf '简体中文 → 繁體中文\n'
+        ;;
+    ""|hello)
+        echo "hello from xcmd-test"
+        ;;
+    *)
+        echo "xcmd-test: 不认识的参数：$1" >&2
+        exit 2
+        ;;
+esac

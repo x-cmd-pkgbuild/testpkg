@@ -1,0 +1,26 @@
+# xcmd-test 的清单 —— 版本 → 各平台的资产（文件 + sha256）。
+#
+# 这是**唯一真相**：打包前先按它造产物，造完核对 sha256，
+# 对不上就停（说明产物不是确定性的 ⇒ 清单里的校验和会变成摆设）。
+#
+# 资产名带平台后缀：GitHub release 的同名资产会互相覆盖。
+name: xcmd-test
+summary: 流水线自测包：装上能跑、输出对，就算过
+license: MIT
+homepage: https://www.x-cmd.com
+releases:
+- version: 0.1.0
+  build: '0'
+  assets:
+    linux.x64.any:
+      file: xcmd-test-0.1.0-linux-x64.tar.gz
+      sha256: 96ad980234e008fe80509e223b0cacdd39a40f5bb0e30a1bec7bead73e4a3454
+    linux.arm64.any:
+      file: xcmd-test-0.1.0-linux-arm64.tar.gz
+      sha256: 96ad980234e008fe80509e223b0cacdd39a40f5bb0e30a1bec7bead73e4a3454
+    darwin.arm64.any:
+      file: xcmd-test-0.1.0-darwin-arm64.tar.gz
+      sha256: 96ad980234e008fe80509e223b0cacdd39a40f5bb0e30a1bec7bead73e4a3454
+    darwin.x64.any:
+      file: xcmd-test-0.1.0-darwin-x64.tar.gz
+      sha256: 96ad980234e008fe80509e223b0cacdd39a40f5bb0e30a1bec7bead73e4a3454
